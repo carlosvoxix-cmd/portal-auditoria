@@ -453,6 +453,8 @@ let periodo='';
 const noPer=m=>{if(!periodo)return true; const [k,v]=periodo.split(':'); if(k==='M')return m===v; const [y,q]=v.split('-'); return m.slice(0,4)===y&&Math.ceil(+m.slice(5,7)/3)===+q};
 const limDe=(cod,tipo)=>{const ks=Object.keys(S.lim||{}).filter(k=>k.startsWith(cod+'|')&&noPer(k.split('|')[1])&&S.lim[k].status!=='Recusada'&&(tipo==='pendente'?S.lim[k].tipo==='pendente':S.lim[k].tipo!=='pendente')).sort();return ks.length?{k:ks.at(-1),mes:ks.at(-1).split('|')[1],...S.lim[ks.at(-1)]}:null};
 const auditado=cod=>Object.keys(S.balancetes[cod]||{}).some(noPer);
+const dataBR=d=>d?d.split('-').reverse().join('/'):'';
+const planoTxt=P=>P?(P.plano||P.motivo?'Plano de ação: '+(P.plano||P.motivo):'Sem plano de ação informado')+(P.prazo?' · prazo '+dataBR(P.prazo)+(P.prazo<new Date().toISOString().slice(0,10)?' (vencido)':''):''):'';
 const limAprov=cod=>{const L=limDe(cod);return !!L&&L.status==='Aceita'};
 const situacao=cod=>auditado(cod)?'aud':limDe(cod)?'lim':limDe(cod,'pendente')?'pend':'aberto';
 const ultMes=()=>{const ms=[].concat(...Object.values(S.balancetes).map(o=>Object.keys(o))).sort();return ms.at(-1)||new Date().toISOString().slice(0,7)};
@@ -547,7 +549,7 @@ function painel(){
         <td>${(S.aprovRes||{})[c.cod+'|'+mes]?`<span class="pill p-${S.aprovRes[c.cod+'|'+mes].tipo==='mat'?'Materialidade':'Ressalvada'}">Aprovado por ${S.aprovRes[c.cod+'|'+mes].tipo==='mat'?'materialidade':'ressalva'}</span> <a href="#" data-desres="${c.cod}|${mes}">desfazer</a>`:ps.some(p=>!['Ressalvada','Materialidade','AprovadaPend'].includes(p.status))?`<div class="resbox"><button class="btn sm warn" data-aprres="${c.cod}|${mes}" data-tipo="res">Aprovado por ressalva</button><button class="btn sm ghost" data-aprres="${c.cod}|${mes}" data-tipo="mat">Aprovado por materialidade</button></div>`:''}</td></tr>`).join('')}
       </tbody></table></div>
       ${limTabela(x.e.id,true,x.cf)}
-      ${x.pe?`<div class="comp-h" style="margin-top:14px">Pendente (${x.pe}) <span class="muted">informado pelo executivo</span></div><div class="muted" style="font-size:13px">${ATIVOS().filter(c=>x.cf(c)&&situacao(c.cod)==='pend').map(c=>{const P=limDe(c.cod,'pendente');return c.cod+' · '+esc(c.nome)+' · '+mesTxt(P.mes)+(P.motivo?' · '+esc(P.motivo):'')}).join('<br>')}</div>`:''}
+      ${x.pe?`<div class="comp-h" style="margin-top:14px">Pendente (${x.pe}) <span class="muted">informado pelo executivo, com plano de ação e prazo; não precisa de aprovação e não conta no % aprovados</span></div><div class="muted" style="font-size:13px">${ATIVOS().filter(c=>x.cf(c)&&situacao(c.cod)==='pend').map(c=>{const P=limDe(c.cod,'pendente');return c.cod+' · '+esc(c.nome)+' · '+mesTxt(P.mes)+' · '+esc(planoTxt(P))}).join('<br>')}</div>`:''}
       ${x.eab?`<div class="comp-h" style="margin-top:14px">Em aberto (${x.eab}) <span class="muted">sem balancete e sem limitação informada</span></div><div class="muted" style="font-size:13px">${ATIVOS().filter(c=>x.cf(c)&&situacao(c.cod)==='aberto').map(c=>c.cod+' · '+esc(c.nome)).join('<br>')}</div>`:''}
       </div></td></tr>`;
   };
@@ -812,7 +814,7 @@ function bindLim(){
   document.querySelectorAll('[data-limr]').forEach(b=>b.onclick=e=>{e.stopPropagation();S.lim[b.dataset.limr].status='Recusada';S.lim[b.dataset.limr].parecer='Recusada pelo Carlos';save();render();toast('Limitação recusada. O cliente volta para "Em aberto".')});
   document.querySelectorAll('[data-limu]').forEach(a=>a.onclick=e=>{e.preventDefault();e.stopPropagation();S.lim[a.dataset.limu].status='Enviada';delete S.lim[a.dataset.limu].parecer;save();render()});
 }
-let meusFiltro='', limForm=null, refMes='';
+let meusFiltro='', limForm=null, pendForm=null, refMes='';
 function meusView(){
   const e=S.execs.find(x=>x.id===perfil); const cart=ATIVOS().filter(c=>c.exec===perfil);
   if(!refMes) refMes=periodo.startsWith('M:')?periodo.slice(2):ultMes();
@@ -829,7 +831,7 @@ function meusView(){
    <button class="kpi click" data-mf=""><div class="l">Clientes</div><div class="n">${cart.length}</div><div class="go">Ver todos →</div></button>
    <button class="kpi click" data-mf="aud"><div class="l">Auditados ${info('Clientes com balancete enviado no período.')}</div><div class="n">${au.length}</div><div class="go">Ver →</div></button>
    <button class="kpi click" data-mf="lim"><div class="l">Limitação de escopo ${info('Clientes sem fechamento no mês, com formalização anexada.')}</div><div class="n">${li.length}</div><div class="go">Ver →</div></button>
-   <button class="kpi click" data-mf="pend"><div class="l">Pendente ${info('Clientes que você informou que vão ficar pendentes, sem limitação de escopo.')}</div><div class="n">${pe.length}</div><div class="go">Ver →</div></button>
+   <button class="kpi click" data-mf="pend"><div class="l">Pendente ${info('Balanços que vão ficar pendentes, sem limitação de escopo, com plano de ação e prazo. Pendente nunca conta no % aprovados.')}</div><div class="n">${pe.length}</div><div class="go">Ver →</div></button>
    <button class="kpi click" data-mf="aberto"><div class="l">Faltam informar ${info('Clientes sem balancete, sem limitação de escopo e sem marcação de pendente. Precisa chegar a zero.')}</div><div class="n" style="color:${ab.length?'var(--bad)':'var(--ok)'}">${ab.length}</div><div class="go">Ver os que faltam →</div></button>
    <div class="kpi"><div class="l">% Aprovados ${info('Clientes aprovados ÷ total da carteira. Meta: '+META+'%.')}</div><div class="n"><span class="pct ${pc>=META?'pct-ok':'pct-bad'}">${pc.toLocaleString('pt-BR',{maximumFractionDigits:1})}%</span></div><div class="go">${ap} de ${cart.length} aprovados</div></div>
   </div>
@@ -838,10 +840,16 @@ function meusView(){
   ${lista.map(c=>{const st=sit(c); const ms=Object.keys(S.balancetes[c.cod]||{}).filter(noPer).sort(); const mes=ms.at(-1); const L=limDe(c.cod), P=limDe(c.cod,'pendente'); const recus=Object.entries(S.lim||{}).find(([k,v])=>k.startsWith(c.cod+'|')&&noPer(k.split('|')[1])&&v.status==='Recusada');
    const np=PP.filter(p=>p.cod===c.cod&&ATIVA(p)).length;
    return `<tr><td class="mono">${c.cod}</td><td>${esc(c.nome)}</td><td>${esc(c.sistema||'')}</td>
-    <td>${st==='aud'?`<span class="pill p-Aprovada">Auditado ${mesTxt(mes)}</span>`:st==='lim'?`<span class="pill p-AprovadaPend">Limitação de escopo ${mesTxt(L.mes)}</span><div class="muted" style="font-size:12px">${esc(L.motivo)} · ${L.status==='Enviada'?'enviada ao Carlos':L.status.toLowerCase()}</div>`:st==='pend'?`<span class="pill p-Reprovada">Pendente ${mesTxt(P.mes)}</span><div class="muted" style="font-size:12px">Informado por você: vai ficar pendente</div>`:`<span class="pill p-Aberta">Falta balancete</span>${recus?'<div class="muted" style="font-size:12px;color:var(--bad)">Limitação recusada pelo Carlos</div>':''}`}</td>
+    <td>${st==='aud'?`<span class="pill p-Aprovada">Auditado ${mesTxt(mes)}</span>`:st==='lim'?`<span class="pill p-AprovadaPend">Limitação de escopo ${mesTxt(L.mes)}</span><div class="muted" style="font-size:12px">${esc(L.motivo)} · ${L.status==='Enviada'?'enviada ao Carlos':L.status.toLowerCase()}</div>`:st==='pend'?`<span class="pill p-Reprovada">Pendente ${mesTxt(P.mes)}</span><div class="muted" style="font-size:12px">${esc(planoTxt(P))}</div>`:`<span class="pill p-Aberta">Falta balancete</span>${recus?'<div class="muted" style="font-size:12px;color:var(--bad)">Limitação recusada pelo Carlos</div>':''}`}</td>
     <td>${st==='aud'?btnPdf(c.cod,mes)+' '+btnRes(c.cod,mes):st==='lim'&&(S.limArq||{})[L.k]?`<button class="pdfbtn" data-limv="${L.k}">Formalização</button>`:''}</td>
     <td class="num">${st==='aud'?(np?`<a href="#" data-gomin="${c.cod}">${np}</a>`:'<span class="pill p-Aprovada">Validado</span>'):''}</td>
-    <td>${st==='aberto'?`<div class="resbox"><button class="btn sm ghost" data-limopen="${c.cod}">Limitação de escopo</button><button class="btn sm bad" data-pendmk="${c.cod}" title="Não há limitação de escopo: o cliente vai ficar pendente neste mês">Pendente</button></div>`:st==='lim'&&L.status==='Enviada'?`<a href="#" data-limdel="${L.k}">desfazer</a>`:st==='pend'?`<a href="#" data-limdel="${P.k}">desfazer</a>`:''}</td></tr>
+    <td>${st==='aberto'?`<div class="resbox"><button class="btn sm ghost" data-limopen="${c.cod}">Limitação de escopo</button><button class="btn sm bad" data-pendmk="${c.cod}" title="Não há limitação de escopo: o cliente vai ficar pendente neste mês">Pendente</button></div>`:st==='lim'&&L.status==='Enviada'?`<a href="#" data-limdel="${L.k}">desfazer</a>`:st==='pend'?`<a href="#" data-pendedit="${c.cod}|${P.mes}">editar</a> · <a href="#" data-limdel="${P.k}">desfazer</a>`:''}</td></tr>
+    ${pendForm&&pendForm.cod===c.cod?(()=>{const v=(S.lim||{})[c.cod+'|'+pendForm.mes]||{};return `<tr><td colspan="7"><div class="partic-form">
+      <b>Balanço pendente · ${c.cod} · ${esc(c.nome)} · ${mesTxt(pendForm.mes)}</b>
+      <div class="muted" style="font-size:12.5px">Não há limitação de escopo: o balanço fica pendente e <b>não conta no % aprovados</b>. O Carlos vê o plano e o prazo; não precisa de aprovação.</div>
+      <label class="field" for="pf-p">Plano de ação (obrigatório)</label><textarea id="pf-p" placeholder="O que falta, quem vai fazer e como vai resolver">${esc(v.plano||v.motivo||'')}</textarea>
+      <div class="field"><label for="pf-d">Prazo de resolução (obrigatório)</label><input type="date" id="pf-d" value="${v.prazo||''}" min="${new Date().toISOString().slice(0,10)}"></div>
+      <div class="row"><button class="btn sm bad" id="pf-ok">Salvar como pendente</button><button class="btn sm ghost" id="pf-x">Cancelar</button></div></div></td></tr>`})():''}
     ${limForm===c.cod?`<tr><td colspan="7"><div class="partic-form">
       <b>Limitação de escopo · ${c.cod} · ${esc(c.nome)} · ${mesTxt(refMes)}</b>
       <label class="field" for="lf-m">Motivo</label><textarea id="lf-m">Devido ao atraso do cliente na entrega dos documentos, no fechamento bancário ou por falha do sistema, não houve fechamento neste mês. Limitação conforme anexo.</textarea>
@@ -853,11 +861,17 @@ function meusView(){
   document.querySelectorAll('[data-mf]').forEach(b=>b.onclick=()=>{meusFiltro=b.dataset.mf;render()});
   document.querySelectorAll('[data-goenv]').forEach(b=>b.onclick=()=>{tab='enviar';render()});
   document.querySelectorAll('[data-gomin]').forEach(a=>a.onclick=ev=>{ev.preventDefault();exCod=a.dataset.gomin;tab='minhas';render()});
-  document.querySelectorAll('[data-limopen]').forEach(b=>b.onclick=()=>{limForm=b.dataset.limopen;render()});
+  document.querySelectorAll('[data-limopen]').forEach(b=>b.onclick=()=>{pendForm=null;limForm=b.dataset.limopen;render()});
   document.querySelectorAll('[data-limdel]').forEach(a=>a.onclick=ev=>{ev.preventDefault();delete S.lim[a.dataset.limdel];save();render();toast('Limitação de escopo removida')});
   if($('#lf-x')) $('#lf-x').onclick=()=>{limForm=null;render()};
-  document.querySelectorAll('[data-pendmk]').forEach(b=>b.onclick=()=>{if(!refMes) return toast('Escolha o mês de referência');
-    S.lim=S.lim||{}; S.lim[b.dataset.pendmk+'|'+refMes]={tipo:'pendente',motivo:'',status:'Enviada',data:new Date().toISOString().slice(0,10),exec:perfil}; save(); render(); toast('Cliente '+b.dataset.pendmk+' marcado como pendente em '+mesTxt(refMes))});
+  document.querySelectorAll('[data-pendmk]').forEach(b=>b.onclick=()=>{if(!refMes) return toast('Escolha o mês de referência'); limForm=null; pendForm={cod:b.dataset.pendmk,mes:refMes}; render()});
+  document.querySelectorAll('[data-pendedit]').forEach(a=>a.onclick=ev=>{ev.preventDefault(); const [cod,mes]=a.dataset.pendedit.split('|'); limForm=null; pendForm={cod,mes}; render()});
+  if($('#pf-x')) $('#pf-x').onclick=()=>{pendForm=null;render()};
+  if($('#pf-ok')) $('#pf-ok').onclick=()=>{const pl=$('#pf-p').value.trim(), pz=$('#pf-d').value;
+    if(!pl) return toast('Escreva o plano de ação'); if(!pz) return toast('Informe o prazo de resolução');
+    const k=pendForm.cod+'|'+pendForm.mes, ant=(S.lim||{})[k]||{};
+    S.lim=S.lim||{}; S.lim[k]={tipo:'pendente',motivo:pl,plano:pl,prazo:pz,status:'Informado',data:ant.data||new Date().toISOString().slice(0,10),exec:perfil};
+    const cod=pendForm.cod; pendForm=null; save(); render(); toast('Cliente '+cod+' marcado como pendente, com plano de ação e prazo')};
   if($('#lf-ok')) $('#lf-ok').onclick=async()=>{const m=$('#lf-m').value.trim(), f=$('#lf-a').files[0];
     if(!m) return toast('Escreva o motivo'); if(!f) return toast('Anexe a formalização enviada ao cliente');
     if(!refMes) return toast('Escolha o mês de referência');
@@ -1101,7 +1115,7 @@ function resumoLinhas(){
     const ps=ult?S.pend.filter(p=>p.cod===c.cod&&p.mes===ult&&ATIVA(p)):[];
     const pontos=!ult?'':ps.length?[...new Set(ps.map(p=>(PM[p.premissa]||{nome:p.premissa}).nome+(p.recorrente?' (recorrente)':'')))].join(' / '):'Validado';
     const ressalva=((S.aprovRes||{})[c.cod+'|'+ult]||{}).tipo==='res'||ps.some(p=>p.status==='AprovadaPend'||p.status==='Ressalvada')?'Sim':'NA';
-    return {cod:c.cod,razao:c.nome,grupo:c.grupo||'',hub:c.trib||c.hub||'',resp:c.analista||execNome(c.exec),pontos,ressalva,lim:ult?'NA':(()=>{const L=limDe(c.cod);const P=limDe(c.cod,'pendente');return L?'Limitação de escopo ('+mesTxt(L.mes)+'): '+L.motivo+(L.status==='Aceita'?'':' · '+limSt[L.status].toLowerCase()):P?'Pendente ('+mesTxt(P.mes)+'), informado pelo executivo':'Balancete não enviado'})(),mes:ult?mesTxt(ult):'—',ant:c.statusAnt||''};
+    return {cod:c.cod,razao:c.nome,grupo:c.grupo||'',hub:c.trib||c.hub||'',resp:c.analista||execNome(c.exec),pontos,ressalva,lim:ult?'NA':(()=>{const L=limDe(c.cod);const P=limDe(c.cod,'pendente');return L?'Limitação de escopo ('+mesTxt(L.mes)+'): '+L.motivo+(L.status==='Aceita'?'':' · '+limSt[L.status].toLowerCase()):P?'Pendente ('+mesTxt(P.mes)+'). '+planoTxt(P):'Balancete não enviado'})(),mes:ult?mesTxt(ult):'—',ant:c.statusAnt||''};
   }).sort((a,b)=>(a.mes==='—')-(b.mes==='—')||a.grupo.localeCompare(b.grupo));
 }
 function resumoView(){
