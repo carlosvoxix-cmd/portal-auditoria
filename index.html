@@ -187,6 +187,7 @@ const PREMISSAS=[
  {id:'P08',nome:'Depreciação maior que o ativo',sev:'Alta'},
  {id:'P09',nome:'Impostos a recuperar sem tratativa',sev:'Média'},
  {id:'P10',nome:'Encargos de férias/13º desproporcionais',sev:'Média'},
+ {id:'P11',nome:'Conta retificadora sem amortização/movimento',sev:'Média'},
  {id:'S01',nome:'Balancete não fecha',sev:'Alta'},
  {id:'S02',nome:'Saldo inicial diferente do final anterior',sev:'Alta'},
  {id:'S03',nome:'Conta transitória com saldo',sev:'Média'},
@@ -268,7 +269,7 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
   const nomes=cols.length>=5?['si','d','c','mes','sf']:['si','d','c','sf'];
   if(cols.length>5) cols=cols.slice(-5); if(cols.length<4) throw new Error('Não encontrei as 4 colunas de saldo anterior, débito, crédito e saldo atual.');
   const xNum0=cols[0]-90;
-  const rows=[]; let pend=null; const heads=[];
+  const rows=[]; let pend=null; const heads=[]; const sapSI=L.some(l=>l.t.length&&l.t[0].s==='SI'&&l.t.some(t=>/^D[ée]bito$/i.test(t.s))); let ultCod=null; let pgAt=0, corpo=false;
   const hRed=L.slice(0,60).flatMap(l=>l.t).find(t=>/^RED(UZ|\.|UZIDO)/i.test(t.s)); const redR=hRed?[hRed.x-30,hRed.x1+10]:null;
   const isCode=s=>/^\d[\d.]*\d$|^\d$/.test(s);
   for(const l of L){
@@ -284,13 +285,16 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
       if(t.x<xNum0||!temNum) txt.push(t.s);
     }
     const desc=txt.join(' ').replace(/\s+/g,' ').trim();
+    if(sapSI){if(l.pg!==pgAt){pgAt=l.pg;corpo=false} if(/^SI Débito/i.test(desc)){corpo=true;continue} if(!corpo) continue;}
     if(/^(Código|Extenso|Cta\.|Conta Moeda|SI Débito)/i.test(desc)||/Saldo Anterior|Sd\. Anterior/i.test(desc)) continue;
+    if(sapSI&&!codes.length&&!temNum&&desc&&ultCod&&ultCod.pg===l.pg&&ultCod.y-l.y<=11.5){const alvo=ultCod.alvo; alvo.desc=(alvo.desc+' '+desc).trim(); if(alvo.conta) alvo.ctx=heads.slice(-1).join(' | '); ultCod=null; continue}
+    if(codes.length) ultCod={pg:l.pg,y:l.y,alvo:null};
     if(!codes.length&&desc&&desc!=='-'&&!/^(P[aá]gina|Folha|Emiss|Sistema licenciado)/i.test(desc)){heads.push(desc);if(heads.length>4)heads.shift()}
-    if(codes.length&&!temNum){pend={codes,desc,pg:l.pg,y:l.y};continue}
+    if(codes.length&&!temNum){pend={codes,desc,pg:l.pg,y:l.y};if(ultCod)ultCod.alvo=pend;continue}
     if(!codes.length&&temNum&&pend&&(!desc||desc==='-')&&l.pg===pend.pg&&pend.y-l.y<=12){
-      rows.push(mk(pend.codes,pend.desc,nums)); pend=null; continue;}
+      rows.push(mk(pend.codes,pend.desc,nums)); if(ultCod&&ultCod.alvo===pend) ultCod.alvo=rows.at(-1); pend=null; continue;}
     pend=null;
-    if(codes.length&&temNum) rows.push(mk(codes,desc,nums));
+    if(codes.length&&temNum){rows.push(mk(codes,desc,nums)); if(ultCod) ultCod.alvo=rows.at(-1);}
   }
   function mk(codes,desc,n){
     let red=codes.filter(c=>c[0]==='\u0001').map(c=>c.slice(1)); codes=codes.filter(c=>c[0]!=='\u0001'); if(!codes.length){codes=red;red=[]}
@@ -316,10 +320,26 @@ function norm(s){return (s||'').toLowerCase().normalize('NFD').replace(/[\u0300-
 const dig=r=>r.conta.replace(/\D/g,'')[0];
 const T=r=>' '+norm(r.desc)+' ';            // só a descrição
 const TC=r=>' '+norm(r.desc+' | '+(r.ctx||''))+' '; // descrição + grupos acima
+// Conta retificadora: "(-)" no nome (ou na conta-mãe) ou tipo conhecido. Tem natureza contrária à do grupo.
+const RX_RET1=/\(-\)|deprec|amortizac|amortizacoes acumulad|exaust|pcld|\bpdd\b|devedores duvid|perdas estimadas|cred\. liquid|desagio|ajuste a valor presente|\bavp\b/;
+const RX_RET2=/\(-\)|juros a (transcorrer|apropriar|incorrer|vencer)|encargos( financeiros)? a (transcorrer|apropriar)|ajuste a valor presente|\bavp\b|a integralizar|acoes em tesouraria|prejuizo|distribuicao de lucro|lucros? distribuidos?|antecipacao de lucro/;
+const RX_JUROS=/juros a (transcorrer|apropriar|incorrer|vencer)|encargos( financeiros)? a (transcorrer|apropriar|amortizar)|ajuste a valor presente|\bavp\b/;
+const pai=r=>' '+norm((r.ctx||'').split('|')[0])+' ';
+const RX_PAI1=/\(-\)|deprec|amortizac|exaust|pcld|\bpdd\b|devedores duvid|perdas estimadas|ajuste a valor presente/, RX_PAI2=/\(-\)|juros a (transcorrer|apropriar|incorrer|vencer)|encargos( financeiros)? a (transcorrer|apropriar)|ajuste a valor presente/;
+function retif(r){const g=dig(r); if(g==='1') return RX_RET1.test(T(r))||RX_PAI1.test(pai(r)); if(g==='2') return RX_RET2.test(T(r))||RX_PAI2.test(pai(r)); return /\(-\)/.test(T(r))}
 function natureza(r){ // D = devedora, C = credora
   const g=dig(r), t=T(r);
-  if(g==='1') return (/\(-\)|deprec|amortiz|exaust|pcld|devedores duvid|cred\. liquid|desagio/.test(t)||/\(-\)|deprec|amortiz|exaust|pcld|devedores duvid/.test(' '+norm((r.ctx||'').split('|')[0])))?'C':'D';
-  if(g==='2'){ if(/\(-\)|prejuizo|distribuicao de lucro|lucros? distribuidos?|antecipacao de lucro|acoes em tesouraria|a integralizar/.test(t)) return 'D'; return 'C'; }
+  if(g==='1') return retif(r)?'C':'D';
+  if(g==='2') return retif(r)?'D':'C';
+  // resultado com "(-)": contrária à conta-mãe (redutora de receita = D; redutora de custo/despesa = C)
+  if(/\(-\)/.test(t)){
+    for(const x of String(r.ctx||'').split('|').map(x=>' '+norm(x).replace(/\(-\)/g,'')+' ')){
+      if(/custo|despesa|compras/.test(x)) return 'C';
+      if(/receita|vendas?|faturamento|rendimento/.test(x)) return 'D';
+    }
+    if(/s\/ ?(compras|entradas)|credito/.test(t)) return 'C';
+    return 'D';
+  }
   // resultado: decide pela descrição; se ela não disser nada, pela conta-mãe mais próxima
   const textos=[t,...String(r.ctx||'').split('|').map(x=>' '+norm(x)+' ').filter(x=>x.trim())];
   for(const x of textos){
@@ -334,6 +354,7 @@ function grupo(r){
   if(/transitori|a classificar|a identificar|a regularizar/.test(t)) return 'transit';
   if(g==='1'&&/adiant.*fornec/.test(tc)) return 'adFor';
   if(g==='2'&&/adiant.*client/.test(tc)) return 'adCli';
+  if((g==='1'||g==='2')&&(RX_JUROS.test(t)||RX_JUROS.test(pai(r)))) return 'jurosTransc';
   if(/mutuo/.test(t)) return /juros|\bir\b|irrf|iof/.test(t)?'irMutuo':'mutuo';
   if(g==='1'&&/deprec|amortiz|exaust/.test(tc)) return 'deprec';
   if(g==='1'&&/imobilizad|intangivel/.test(tc)) return 'imob';
@@ -366,8 +387,10 @@ function auditar(St,cod,mes){
   const z=v=>Math.abs(v)<0.005;
   rows.forEach(r=>{
     const n=natureza(r);
-    if(n==='D'&&r.sf<-1) add('P01',r,`Conta de natureza devedora com saldo credor de ${fmt(-r.sf)}`);
-    if(n==='C'&&r.sf>1) add('P01',r,`Conta de natureza credora com saldo devedor de ${fmt(r.sf)}`);
+    const rt=retif(r)?'retificadora ':'';
+    if(n==='D'&&r.sf<-1) add('P01',r,`Conta ${rt}de natureza devedora com saldo credor de ${fmt(-r.sf)}`);
+    if(n==='C'&&r.sf>1) add('P01',r,`Conta ${rt}de natureza credora com saldo devedor de ${fmt(r.sf)}`);
+    if(r.g==='jurosTransc'&&!z(r.sf)){const am=n==='D'?r.c:r.d; if(am<0.005) add('P11',r,z(r.d)&&z(r.c)?`Juros/encargos a apropriar com saldo de ${dc(r.sf)} sem nenhum movimento no mês`:`Juros/encargos a apropriar com saldo de ${dc(r.sf)} sem amortização no mês (só ${n==='D'?'débitos':'créditos'} de ${fmt(n==='D'?r.d:r.c)})`)}
     if(r.g==='adCli'&&r.si<-0.005&&r.d+0.005<-r.si) add('P02',r,r.d<0.005?'Adiantamento de cliente do mês anterior sem nenhuma baixa no mês':`Baixa parcial: saldo anterior ${fmt(-r.si)}, baixado ${fmt(r.d)}`);
     if(r.g==='adFor'&&r.si>0.005&&r.c+0.005<r.si) add('P03',r,r.c<0.005?'Adiantamento a fornecedor do mês anterior sem nenhuma baixa no mês':`Baixa parcial: saldo anterior ${fmt(r.si)}, baixado ${fmt(r.c)}`);
     if((r.g==='impRec'&&r.si<-0.005&&r.d+0.005<-r.si)||(r.g==='parc'&&r.si<-0.005&&r.d<0.005)) add('P04',r,r.g==='parc'?`Parcelamento sem pagamento no mês (saldo ${fmt(-r.sf)})`:`Saldo do mês anterior (${fmt(-r.si)}) não foi baixado; pagamentos no mês ${fmt(r.d)}`);
@@ -388,6 +411,7 @@ function auditar(St,cod,mes){
   const custo={}; (G.imob||[]).forEach(r=>{custo[key(r)]=(custo[key(r)]||0)+r.sf});
   let algum=false;
   (G.deprec||[]).forEach(r=>{const k=key(r); if(k&&custo[k]!=null&&-r.sf>custo[k]+0.01){algum=true;add('P08',r,`Depreciação acumulada ${fmt(-r.sf)} maior que o custo do bem ${fmt(custo[k])}`)}});
+  (G.deprec||[]).forEach(r=>{const k=key(r); const tot=k&&custo[k]!=null&&-r.sf>=custo[k]-0.01; if(r.sf<-0.005&&r.c<0.005&&!tot&&!/pcld|pdd|devedores duvid|perdas estimadas/.test(T(r))) add('P11',r,`Depreciação/amortização acumulada de ${fmt(-r.sf)} sem lançamento no mês`)});
   const imob=sum('imob'), dep=-sum('deprec'); if(!algum&&imob>0&&dep>imob+0.01) add('P08',(G.deprec||[])[0],`Depreciação acumulada total ${fmt(dep)} maior que o imobilizado ${fmt(imob)}`);
   // encargos sobre férias e 13º
   [['provFer','encFer','férias'],['prov13','enc13','13º salário']].forEach(([p,e,nm])=>{
@@ -862,7 +886,11 @@ function minhas(){
 let cliBusca='', cliEdit=null, cliInat=false, cliIncomp=false;
 const MODOS_CONTA={auto:'Automático: o portal decide (recomendado)',class:'O código com pontos (ex.: 1.1.01.001)',primeiro:'O primeiro código da linha (1ª coluna)',ultimo:'O último código antes da descrição'};
 async function reprocessar(cod,mes){
-  const k=cod+'|'+mes; const data=await obterPdf(k,'pdf'); if(!data) return {erro:'PDF não guardado'};
+  const k=cod+'|'+mes; let data=null; try{data=await obterPdf(k,'pdf')}catch(e){}
+  if(!data){ // sem PDF: refaz só a análise com as contas já lidas
+    if(typeof garantirBal==='function') try{await garantirBal(cod)}catch(e){}
+    const rs=(S.balancetes[cod]||{})[mes]; if(!rs) return {erro:'PDF não guardado'};
+    const a=auditar(S,cod,mes); aplicar(S,cod,mes,a); return {contas:rs.length,pend:a.length};}
   const nome=((S.pdf||{})[k]||{}).nome||(cod+'_'+mes+'.pdf');
   if(typeof garantirBal==='function') try{await garantirBal(cod)}catch(e){}
   let r; try{r=interpretarBalancete(await pdfParaLinhas(data.slice()),nome)}catch(e){return {erro:e.message}}
@@ -893,7 +921,7 @@ function leituraHtml(){
   return `<div class="panel" id="leitura"><h2>Leitura dos balancetes</h2>
   <p class="muted" style="margin-top:0">Quando o portal lê um balancete com cara de erro, ele aparece aqui. Clique em <b>Ajustar leitura</b>, diga onde olhar naquele cliente e o portal lê de novo. O ajuste fica guardado no cadastro do cliente e vale para os próximos meses.</p>
   <div class="row"><div class="field"><label for="lay-cli">Ajustar a leitura de qualquer cliente</label><select id="lay-cli"><option value="">Escolha o cliente…</option>${ATIVOS().filter(c=>S.balancetes[c.cod]).map(c=>`<option value="${c.cod}"${c.cod===layEdit?' selected':''}>${c.cod} · ${esc(c.nome)}</option>`).join('')}</select></div>
-   ${semDiag?`<button class="btn sm ghost" id="lay-ver">Verificar os ${semDiag} balancetes ainda não verificados</button>`:''}<span class="muted" id="lay-st"></span></div>
+   ${semDiag?`<button class="btn sm ghost" id="lay-ver">Verificar os ${semDiag} balancetes ainda não verificados</button>`:''}<button class="btn sm" id="lay-all" title="Lê de novo todos os PDFs guardados e refaz a análise com as regras atuais. Pendências já justificadas ou analisadas não são apagadas.">Reprocessar todos com as regras atuais</button><span class="muted" id="lay-st"></span></div>
   ${ed?layoutForm(ed):''}
   ${sus.length?`<div class="tbl" style="margin-top:10px"><table><thead><tr><th>Cliente</th><th>Mês</th><th>Sistema</th><th>O que parece errado</th><th></th></tr></thead><tbody>
    ${sus.map(({c,mes,d})=>`<tr><td>${c.cod} · ${esc(c.nome)}</td><td class="mono">${mesTxt(mes)} ${btnPdf(c.cod,mes)}</td><td>${esc(c.sistema||'')}</td><td style="color:var(--bad)">${d.prob.map(esc).join('<br>')}</td><td><button class="btn sm" data-layed="${c.cod}">Ajustar leitura</button></td></tr>`).join('')}
@@ -916,6 +944,7 @@ function bindLeitura(){
   $('#lay-cli').onchange=e=>{layEdit=e.target.value||null;layMsg='';render();$('#leitura').scrollIntoView()};
   document.querySelectorAll('[data-layed]').forEach(b=>b.onclick=()=>{layEdit=b.dataset.layed;layMsg='';render();$('#leitura').scrollIntoView()});
   if($('#lay-x')) $('#lay-x').onclick=()=>{layEdit=null;render()};
+  if($('#lay-all')) $('#lay-all').onclick=async()=>{const lista=[]; ATIVOS().forEach(c=>Object.keys(S.balancetes[c.cod]||{}).sort().forEach(m=>lista.push([c.cod,m]))); if(!lista.length) return toast('Nenhum balancete para reprocessar'); if(!confirm(`Reprocessar ${lista.length} balancetes com as regras atuais? Pode levar alguns minutos.`)) return; $('#lay-all').disabled=true; await reprocessarLote(lista,$('#lay-st'))};
   if($('#lay-ver')) $('#lay-ver').onclick=async()=>{const st=$('#lay-st'); $('#lay-ver').disabled=true; const cs=ATIVOS().filter(c=>Object.keys(S.balancetes[c.cod]||{}).some(m=>!(c.diag||{})[m]));
     for(let i=0;i<cs.length;i++){const c=cs[i]; st.textContent=`Verificando ${i+1} de ${cs.length}…`; if(typeof garantirBal==='function') try{await garantirBal(c.cod)}catch(e){continue}
       Object.entries(S.balancetes[c.cod]).forEach(([m,rows])=>{if(rows&&!(c.diag||{})[m]) gravarDiag(c,m,rows,S.pend.filter(p=>p.cod===c.cod&&p.mes===m))})}
