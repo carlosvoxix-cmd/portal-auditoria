@@ -269,7 +269,7 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
   const nomes=cols.length>=5?['si','d','c','mes','sf']:['si','d','c','sf'];
   if(cols.length>5) cols=cols.slice(-5); if(cols.length<4) throw new Error('Não encontrei as 4 colunas de saldo anterior, débito, crédito e saldo atual.');
   const xNum0=cols[0]-90;
-  const rows=[]; let pend=null; const heads=[]; const sapSI=L.some(l=>l.t.length&&l.t[0].s==='SI'&&l.t.some(t=>/^D[ée]bito$/i.test(t.s))); let ultCod=null; let pgAt=0, corpo=false;
+  const rows=[]; let pend=null; const heads=[]; const sapSI=L.some(l=>l.t.length&&l.t[0].s==='SI'&&l.t.some(t=>/^D[ée]bito$/i.test(t.s))); let ultCod=null; let pgAt=0, corpo=false; const topo={}; let topoPend=null; const RX_TOPO=/^(ativo|passivo|patrim[oô]nio|receitas?|custos?|despesas?|resultado|contas de resultado)\b/i;
   const hRed=L.slice(0,60).flatMap(l=>l.t).find(t=>/^RED(UZ|\.|UZIDO)/i.test(t.s)); const redR=hRed?[hRed.x-30,hRed.x1+10]:null;
   const isCode=s=>/^\d[\d.]*\d$|^\d$/.test(s);
   for(const l of L){
@@ -289,6 +289,7 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
     if(/^(Código|Extenso|Cta\.|Conta Moeda|SI Débito)/i.test(desc)||/Saldo Anterior|Sd\. Anterior/i.test(desc)) continue;
     if(sapSI&&!codes.length&&!temNum&&desc&&ultCod&&ultCod.pg===l.pg&&ultCod.y-l.y<=11.5){const alvo=ultCod.alvo; alvo.desc=(alvo.desc+' '+desc).trim(); if(alvo.conta) alvo.ctx=heads.slice(-1).join(' | '); ultCod=null; continue}
     if(codes.length) ultCod={pg:l.pg,y:l.y,alvo:null};
+    if(!codes.length&&desc&&RX_TOPO.test(desc)) topoPend=desc;
     if(!codes.length&&desc&&desc!=='-'&&!/^(P[aá]gina|Folha|Emiss|Sistema licenciado)/i.test(desc)){heads.push(desc);if(heads.length>4)heads.shift()}
     if(codes.length&&!temNum){pend={codes,desc,pg:l.pg,y:l.y};if(ultCod)ultCod.alvo=pend;continue}
     if(!codes.length&&temNum&&pend&&(!desc||desc==='-')&&l.pg===pend.pg&&pend.y-l.y<=12){
@@ -300,6 +301,7 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
     let red=codes.filter(c=>c[0]==='\u0001').map(c=>c.slice(1)); codes=codes.filter(c=>c[0]!=='\u0001'); if(!codes.length){codes=red;red=[]}
     const comPonto=codes.filter(c=>c.includes('.')).sort((a,b)=>b.length-a.length)[0];
     const conta=modoConta==='primeiro'?codes[0]:modoConta==='ultimo'?codes[codes.length-1]:modoConta==='class'?(comPonto||codes[codes.length-1]):(comPonto||codes[codes.length-1]);
+    const dg0=conta.replace(/\D/g,''); if(dg0.length===1&&desc) topo[dg0]=desc; else if(topoPend&&dg0&&!topo[dg0[0]]) topo[dg0[0]]=topoPend; topoPend=null;
     const r={conta,reduz:[...red,...codes.filter(c=>c!==conta)].join(' '),desc,si:n.si||0,d:Math.abs(n.d||0),c:Math.abs(n.c||0),sf:n.sf||0,ctx:heads.slice(-1).join(' | ')};
     return r;
   }
@@ -309,7 +311,7 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
   const sint=rows.filter(r=>!anal.includes(r));
   anal.forEach(r=>{const anc=sint.filter(x=>r.conta.startsWith(x.conta)).sort((a,b)=>b.conta.length-a.conta.length).slice(0,3).map(x=>x.desc);
     if(anc.length) r.ctx=anc.join(' | '); if(!r.desc&&anc.length) r.desc=anc[0];});
-  anal.forEach(r=>{r.sf=+r.sf.toFixed(2);r.si=+r.si.toFixed(2)});
+  anal.forEach(r=>{r.sf=+r.sf.toFixed(2);r.si=+r.si.toFixed(2); const tp=topo[r.conta.replace(/\D/g,'')[0]]; if(tp) r.topo=tp});
   const totSf=anal.reduce((a,r)=>a+r.sf,0), totSi=anal.reduce((a,r)=>a+r.si,0);
   const conf=anal.filter(r=>Math.abs(r.si+r.d-r.c-r.sf)>0.02);
   return {formato,meta,rows:anal,sinteticas:rows.length-anal.length,checagem:{totSf:+totSf.toFixed(2),totSi:+totSi.toFixed(2),linhasQueNaoFecham:conf.length,exemplos:conf.slice(0,5)}};
@@ -329,6 +331,9 @@ const RX_PAI1=/\(-\)|deprec|amortizac|exaust|pcld|\bpdd\b|devedores duvid|perdas
 function retif(r){const g=dig(r); if(g==='1') return RX_RET1.test(T(r))||RX_PAI1.test(pai(r)); if(g==='2') return RX_RET2.test(T(r))||RX_PAI2.test(pai(r)); return /\(-\)/.test(T(r))}
 function natureza(r){ // D = devedora, C = credora
   const g=dig(r), t=T(r);
+  const tp0=norm(r._topo||'').replace(/\s/g,'');
+  if(/^ativo/.test(tp0)) return retif(r)?'C':'D';
+  if(/^(passivo|patrim)/.test(tp0)) return retif(r)?'D':'C';
   if(g==='1') return retif(r)?'C':'D';
   if(g==='2') return retif(r)?'D':'C';
   // resultado com "(-)": contrária à conta-mãe (redutora de receita = D; redutora de custo/despesa = C)
@@ -340,6 +345,10 @@ function natureza(r){ // D = devedora, C = credora
     if(/s\/ ?(compras|entradas)|credito/.test(t)) return 'C';
     return 'D';
   }
+  // nome do grupo de 1º nível (ex.: grupo 5 = "CUSTO"): custo/despesa = devedora, receita = credora
+  const tp=norm(r._topo||r.topo||'').replace(/\s/g,'');
+  if(/^(custo|despesa)/.test(tp)&&!/receita|rendimento|juros ativos|descontos? obtidos?|dividendo|variacao cambial ativa|ganhos?\b/.test(TC(r))) return 'D';
+  if(/^receita/.test(tp)&&!/custo|despesa/.test(TC(r))) return /dedu|anulad|cancelad|devoluc|abatimento|^ (pis|cofins|icms|iss|ipi|irpj|csll|simples|das)\b|impostos? (s\/|sobre)/.test(t)?'D':'C';
   // resultado: decide pela descrição; se ela não disser nada, pela conta-mãe mais próxima
   const textos=[t,...String(r.ctx||'').split('|').map(x=>' '+norm(x)+' ').filter(x=>x.trim())];
   for(const x of textos){
@@ -382,6 +391,7 @@ function auditar(St,cod,mes){
   const add=(premissa,r,descr)=>{if(off.includes(premissa))return; const conta=r?r.conta:'—';
     const pt=parts.filter(x=>x.premissa===premissa&&(x.conta===conta||x.conta==='*')&&x.escopo!=='mes').at(-1);
     out.push({premissa,conta,contaNome:r?r.desc:'Balancete inteiro',sAnt:r?r.si:null,sAt:r?r.sf:null,descr,partic:pt?{texto:pt.texto,pendente:pt.pendente,data:pt.data}:null})};
+  const gm=(cli.layout||{}).grupos||{}; rows.forEach(r=>{const d0=(r.conta||'').replace(/\D/g,'')[0]; if(gm[d0]) r._topo=gm[d0]; else delete r._topo});
   const G={}; rows.forEach(r=>{r.g=grupo(r);(G[r.g]=G[r.g]||[]).push(r)});
   const sum=(g,f='sf')=>(G[g]||[]).reduce((a,r)=>a+r[f],0);
   const z=v=>Math.abs(v)<0.005;
@@ -671,7 +681,7 @@ function prevLote(){
       let c=S.clientes.find(c=>c.cod===x.cod);
       if(!c){c={cod:x.cod,nome:x.nome||('Cliente '+x.cod),grupo:'',hub:'',exec:ex,coord:'',sistema:sistemaDe(x.formato),pmp:60,pmr:45,obs:'',off:[]};S.clientes.push(c)}
       if(!c.sistema) c.sistema=sistemaDe(x.formato);
-      S.balancetes[x.cod]=S.balancetes[x.cod]||{}; S.balancetes[x.cod][x.mes]=x.rows.map(({conta,desc,si,d,c,sf,ctx})=>({conta,desc,si,d,c,sf,ctx}));
+      S.balancetes[x.cod]=S.balancetes[x.cod]||{}; S.balancetes[x.cod][x.mes]=x.rows.map(({conta,desc,si,d,c,sf,ctx,topo})=>({conta,desc,si,d,c,sf,ctx,...(topo?{topo}:{})}));
       const a=auditar(S,x.cod,x.mes); aplicar(S,x.cod,x.mes,a); n+=a.length; gravarDiag(c,x.mes,S.balancetes[x.cod][x.mes],a);
     });
     $('#u-go').disabled=true; $('#u-go').textContent='Guardando os PDFs…';
@@ -908,7 +918,7 @@ async function reprocessar(cod,mes){
   const nome=((S.pdf||{})[k]||{}).nome||(cod+'_'+mes+'.pdf');
   if(typeof garantirBal==='function') try{await garantirBal(cod)}catch(e){}
   let r; try{r=interpretarBalancete(await pdfParaLinhas(data.slice()),nome)}catch(e){return {erro:e.message}}
-  S.balancetes[cod]=S.balancetes[cod]||{}; S.balancetes[cod][mes]=r.rows.map(({conta,desc,si,d,c,sf,ctx})=>({conta,desc,si,d,c,sf,ctx}));
+  S.balancetes[cod]=S.balancetes[cod]||{}; S.balancetes[cod][mes]=r.rows.map(({conta,desc,si,d,c,sf,ctx,topo})=>({conta,desc,si,d,c,sf,ctx,...(topo?{topo}:{})}));
   const a=auditar(S,cod,mes); aplicar(S,cod,mes,a); const cli=S.clientes.find(c=>c.cod===cod); const dg=cli?gravarDiag(cli,mes,S.balancetes[cod][mes],a):null; return {contas:r.rows.length,pend:a.length,diag:dg};
 }
 async function reprocessarLote(lista,el){
@@ -951,6 +961,8 @@ function layoutForm(c){
    ${rows.slice(0,6).map(r=>`<tr><td class="mono">${esc(r.conta)}</td><td class="mono">${esc(r.reduz||'')}</td><td>${esc(r.desc)}</td><td class="num">${fmt(r.sf)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Carregando as contas…</p>'}
    <fieldset class="opts"><legend class="muted">De onde tirar a conta contábil neste cliente?</legend>
     ${Object.entries(MODOS_CONTA).map(([k,v])=>`<label><input type="radio" name="lay-m" value="${k}" ${(L.conta||'auto')===k?'checked':''}> ${v}</label>`).join('')}</fieldset>
+   <div class="field"><label>O que é cada grupo do plano neste cliente ${info('Deixe em branco para o portal usar o nome do grupo que vem no balancete. Ex.: grupo 5 = Custo faz as contas do grupo 5 serem de natureza devedora.')}</label>
+    <div class="row" style="gap:6px;flex-wrap:wrap">${[1,2,3,4,5,6,7,8,9].map(d=>`<label style="font-size:12.5px">${d} <select data-laygr="${d}"><option value="">—</option>${['Ativo','Passivo','Receita','Custo','Despesa'].map(o=>`<option${(L.grupos||{})[d]===o?' selected':''}>${o}</option>`).join('')}</select></label>`).join('')}</div></div>
    <label class="field" for="lay-obs">Onde olhar neste cliente (anotação sua)</label><textarea id="lay-obs" placeholder="Ex.: a conta é a 1ª coluna (CÓDIGO DA CONTA); a 2ª é o reduzido">${esc(L.obs||'')}</textarea>
    <div class="row"><button class="btn sm" id="lay-ok">Salvar e ler de novo</button><button class="btn sm ghost" id="lay-x">Fechar</button><span class="muted">${esc(layMsg)}</span></div></div>`;
 }
@@ -964,7 +976,8 @@ function bindLeitura(){
       Object.entries(S.balancetes[c.cod]).forEach(([m,rows])=>{if(rows&&!(c.diag||{})[m]) gravarDiag(c,m,rows,S.pend.filter(p=>p.cod===c.cod&&p.mes===m))})}
     save(); render(); toast('Verificação concluída')};
   if($('#lay-ok')) $('#lay-ok').onclick=async()=>{const c=S.clientes.find(x=>x.cod===layEdit); const m=(document.querySelector('input[name=lay-m]:checked')||{}).value||'auto';
-    c.layout={conta:m,obs:$('#lay-obs').value.trim()}; $('#lay-ok').disabled=true; layMsg='Lendo de novo…'; $('#lay-ok').nextElementSibling.nextElementSibling.textContent=layMsg;
+    const gr={}; document.querySelectorAll('[data-laygr]').forEach(x=>{if(x.value) gr[x.dataset.laygr]=x.value});
+    c.layout={conta:m,obs:$('#lay-obs').value.trim(),...(Object.keys(gr).length?{grupos:gr}:{})}; $('#lay-ok').disabled=true; layMsg='Lendo de novo…'; $('#lay-ok').nextElementSibling.nextElementSibling.textContent=layMsg;
     const ms=Object.keys(S.balancetes[c.cod]||{}).filter(x=>(S.pdf||{})[c.cod+'|'+x]); let ult=null,falha=0;
     for(const x of ms){const r=await reprocessar(c.cod,x); if(r.erro) falha++; else ult=r}
     save(); layMsg=!ms.length?'Ajuste salvo. Não há PDF guardado para ler de novo; vale no próximo envio.':ult?`Lido de novo: ${ult.contas} contas, ${ult.pend} apontamentos${ult.diag&&ult.diag.prob.length?'. Ainda parece errado: '+ult.diag.prob.join('; '):'. Leitura ok.'}`+(falha?` (${falha} sem PDF)`:''):'Não consegui ler o PDF de novo.';
