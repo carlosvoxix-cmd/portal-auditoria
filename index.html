@@ -165,7 +165,7 @@ td a{color:var(--brand)}
 <main><div class="wrap" id="view"></div></main>
 <div class="toast" id="toast" hidden></div>
 <div class="pdfv" id="pdfv" hidden role="dialog" aria-modal="true" aria-labelledby="pdfv-t"><div class="pdfv-box">
- <div class="pdfv-h"><b id="pdfv-t"></b><span class="spacer"></span><button class="btn sm" id="pdfv-d" hidden>Baixar</button><button class="btn sm ghost" id="pdfv-rp" hidden title="Lê este PDF de novo com o layout do sistema do cliente e refaz a análise">Reprocessar</button><label class="btn sm ghost" id="pdfv-r" title="Substituir pelo PDF correto deste cliente e mês">Trocar PDF<input type="file" accept=".pdf" hidden id="pdfv-ri"></label><button class="btn sm ghost" id="pdfv-x" onclick="document.getElementById('pdfv').hidden=true">Fechar</button></div>
+ <div class="pdfv-h"><b id="pdfv-t"></b><span class="spacer"></span><button class="btn sm" id="pdfv-d" hidden>Baixar</button><button class="btn sm bad" id="pdfv-del" hidden title="Apaga este balancete, o PDF e as pendências dele neste mês">Excluir balancete</button><button class="btn sm ghost" id="pdfv-rp" hidden title="Lê este PDF de novo com o layout do sistema do cliente e refaz a análise">Reprocessar</button><label class="btn sm ghost" id="pdfv-r" title="Substituir pelo PDF correto deste cliente e mês">Trocar PDF<input type="file" accept=".pdf" hidden id="pdfv-ri"></label><button class="btn sm ghost" id="pdfv-x" onclick="document.getElementById('pdfv').hidden=true">Fechar</button></div>
  <div class="pdfv-p" id="pdfv-p"></div></div></div>
 
 <script type="application/json" id="dados-iniciais">{}</script>
@@ -512,11 +512,21 @@ document.addEventListener('change',async e=>{const r=e.target.closest('[data-add
   toast('Enviando a ressalva…'); await guardarPdf(cod,mes,r.files[0],'ress'); save(); render(); toast((troca?'Ressalva trocada: ':'Ressalva anexada: ')+cod+' de '+mesTxt(mes)); if(r.id==='pdfv-ri') abrirPdf(cod+'|'+mes,'ress')});
 document.addEventListener('change',async e=>{const i=e.target.closest('[data-addpdf]'); if(!i||!i.files[0]) return; const [cod,mes]=i.dataset.addpdf.split('|');
   const troca=i.id==='pdfv-ri'; toast(troca?'Trocando o PDF…':'Anexando o PDF…'); await guardarPdf(cod,mes,i.files[0]); save(); render(); toast((troca?'PDF trocado no balancete ':'PDF anexado ao balancete ')+cod+' de '+mesTxt(mes)); if(troca) abrirPdf(cod+'|'+mes)});
+window.BAL_APAGADOS=window.BAL_APAGADOS||new Set();
+function excluirBalancete(cod,mes){
+  const k=cod+'|'+mes, ps=S.pend.filter(p=>p.cod===cod&&p.mes===mes), an=ps.filter(p=>!['Aberta','Desconsiderada'].includes(p.status)).length;
+  if(!confirm(`Excluir o balancete ${cod} de ${mesTxt(mes)}?\n\nSerão apagados o PDF, as contas lidas e ${ps.length} pendência(s) deste mês`+(an?` (${an} já justificada(s) ou analisada(s))`:'')+`.\nOs outros meses não são afetados. Depois é só subir o balancete correto.`)) return false;
+  if(S.balancetes[cod]) delete S.balancetes[cod][mes];
+  ['pdf','visto','aprovRes','enviados'].forEach(m=>{if(S[m]) delete S[m][k]});
+  S.pend=S.pend.filter(p=>!(p.cod===cod&&p.mes===mes));
+  const c=S.clientes.find(x=>x.cod===cod); if(c&&c.diag) delete c.diag[mes];
+  BAL_APAGADOS.add(k); save(); return true;
+}
 async function abrirPdf(k,mapa='pdf'){
   const m=S[mapa][k], [cod,mes]=k.split('|'), c=S.clientes.find(c=>c.cod===cod)||{};
   const box=$('#pdfv'); box.hidden=false; $('#pdfv-t').textContent=`${mapa==='ress'?'Ressalva · ':mapa==='limArq'?'Formalização da limitação de escopo · ':''}${cod} · ${c.nome||''} · ${mesTxt(mes)}`; const pg=$('#pdfv-p'); pg.innerHTML='<p class="muted">Abrindo o balancete…</p>';
   $('#pdfv-d').hidden=false;
-  $('#pdfv-r').hidden=mapa==='limArq'; $('#pdfv-rp').hidden=!(mapa==='pdf'&&perfil==='admin'); $('#pdfv-rp').onclick=async()=>{$('#pdfv-rp').disabled=true;toast('Reprocessando…');const r=await reprocessar(cod,mes);$('#pdfv-rp').disabled=false;if(r.erro)return toast('Não consegui reprocessar: '+r.erro);save();render();toast(`Reprocessado: ${r.contas} contas, ${r.pend} apontamentos`)}; const ri=$('#pdfv-ri'); ri.value=''; delete ri.dataset.addpdf; delete ri.dataset.addres; ri.dataset[mapa==='ress'?'addres':'addpdf']=k; ri.accept=mapa==='ress'?'.pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.msg,.eml':'.pdf'; $('#pdfv-r').firstChild.textContent=mapa==='ress'?'Trocar ressalva':'Trocar PDF';
+  $('#pdfv-r').hidden=mapa==='limArq'; $('#pdfv-del').hidden=mapa!=='pdf'; $('#pdfv-del').onclick=()=>{if(excluirBalancete(cod,mes)){$('#pdfv').hidden=true; render(); toast('Balancete '+cod+' de '+mesTxt(mes)+' excluído. Suba o correto em "Subir balancetes".')}}; $('#pdfv-rp').hidden=!(mapa==='pdf'&&perfil==='admin'); $('#pdfv-rp').onclick=async()=>{$('#pdfv-rp').disabled=true;toast('Reprocessando…');const r=await reprocessar(cod,mes);$('#pdfv-rp').disabled=false;if(r.erro)return toast('Não consegui reprocessar: '+r.erro);save();render();toast(`Reprocessado: ${r.contas} contas, ${r.pend} apontamentos`)}; const ri=$('#pdfv-ri'); ri.value=''; delete ri.dataset.addpdf; delete ri.dataset.addres; ri.dataset[mapa==='ress'?'addres':'addpdf']=k; ri.accept=mapa==='ress'?'.pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.msg,.eml':'.pdf'; $('#pdfv-r').firstChild.textContent=mapa==='ress'?'Trocar ressalva':'Trocar PDF';
   const data=await obterPdf(k,mapa);
   if(!data){pg.innerHTML='<p class="muted">Não consegui abrir este arquivo aqui. Ele foi guardado em outro navegador ou computador. Suba o arquivo de novo para ele ficar disponível.</p>';return}
   $('#pdfv-d').onclick=()=>baixarBytes(data,m.nome||`${cod}_${mes}.pdf`);
@@ -1196,18 +1206,19 @@ async function sincronizar(){
     const L=linhasDeS(), up=[], del=[];
     for(const [k,r] of L){const j=sig(r.exec,r.valor); if(snap.get(k)!==j) up.push({...r,_k:k,_j:j})}
     for(const k of snap.keys()){if(!L.has(k)){const [tipo,chave]=k.split(SEP); if(tipo!=='bal') del.push({tipo,chave,_k:k})}}
+    for(const bk of (window.BAL_APAGADOS||[])){const k='bal'+SEP+bk; if(!L.has(k)) del.push({tipo:'bal',chave:bk,_k:k})}
     const lote=(arr,n)=>{const o=[];for(let i=0;i<arr.length;i+=n)o.push(arr.slice(i,i+n));return o};
     if(MODO==='exec'){
       for(const ch of lote(up,40)){const {error}=await sb.rpc('ex_gravar',{t:TOKEN,linhas:ch.map(({tipo,chave,valor})=>({tipo,chave,valor})),apagar:[]}); if(error) throw error; ch.forEach(r=>snap.set(r._k,r._j))}
-      const dl=del.filter(d=>['pend','lim','ress','limArq'].includes(d.tipo));
+      const dl=del.filter(d=>['pend','lim','ress','limArq','bal','pdf','visto','aprovRes','enviados'].includes(d.tipo));
       for(const ch of lote(dl,200)){const {error}=await sb.rpc('ex_gravar',{t:TOKEN,linhas:[],apagar:ch.map(({tipo,chave})=>({tipo,chave}))}); if(error) throw error}
-      del.forEach(d=>snap.delete(d._k));
+      del.forEach(d=>snap.delete(d._k)); del.filter(d=>d.tipo==='bal').forEach(d=>window.BAL_APAGADOS.delete(d.chave));
     }else{
       for(const ch of lote(up,40)){const now=new Date().toISOString();
         const {error}=await sb.from('itens').upsert(ch.map(({tipo,chave,exec,valor})=>({tipo,chave,exec,valor,atualizado:now}))); if(error) throw error; ch.forEach(r=>snap.set(r._k,r._j))}
       const porTipo={}; del.forEach(d=>(porTipo[d.tipo]=porTipo[d.tipo]||[]).push(d));
       for(const [tipo,ds] of Object.entries(porTipo)) for(const ch of lote(ds,150)){
-        const {error}=await sb.from('itens').delete().eq('tipo',tipo).in('chave',ch.map(d=>d.chave)); if(error) throw error; ch.forEach(d=>snap.delete(d._k))}
+        const {error}=await sb.from('itens').delete().eq('tipo',tipo).in('chave',ch.map(d=>d.chave)); if(error) throw error; ch.forEach(d=>{snap.delete(d._k); if(tipo==='bal'&&window.BAL_APAGADOS) window.BAL_APAGADOS.delete(d.chave)})}
     }
     statusSync('Tudo salvo');
   }catch(e){console.error(e); statusSync('Não salvou: '+msgErro(e)+' Tentando de novo…',true); setTimeout(agendarSync,8000)}
