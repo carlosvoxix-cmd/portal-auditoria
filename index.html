@@ -307,7 +307,12 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
   }
   // só contas analíticas
   const codesAll=rows.map(r=>r.conta);
-  const anal=rows.filter(r=>!codesAll.some(c=>c!==r.conta&&c.startsWith(r.conta)&&(c.length>r.conta.length)));
+  // sintética fora do padrão (ex.: 2.02.07.001 com filhas 2.02.07.002.xxxx): pela ordem, se as linhas seguintes são mais profundas e somam o mesmo saldo
+  const prof=c=>c.split('.').length, sintOrd=new Set();
+  rows.forEach((r,i)=>{if(!r.conta.includes('.')) return; const d=prof(r.conta); let j=i+1, soma=0, n=0;
+    while(j<rows.length&&rows[j].conta.includes('.')&&prof(rows[j].conta)>d){ if(!rows.slice(i+1,j).some(x=>rows[j].conta.startsWith(x.conta+'.'))) {soma+=rows[j].sf;} n++; j++; }
+    if(n&&Math.abs(soma-r.sf)<0.05&&Math.abs(r.sf)>0.005) sintOrd.add(i);});
+  const anal=rows.filter((r,i)=>!sintOrd.has(i)&&!codesAll.some(c=>c!==r.conta&&c.startsWith(r.conta)&&(c.length>r.conta.length)));
   const sint=rows.filter(r=>!anal.includes(r));
   anal.forEach(r=>{const anc=sint.filter(x=>r.conta.startsWith(x.conta)).sort((a,b)=>b.conta.length-a.conta.length).slice(0,3).map(x=>x.desc);
     if(anc.length) r.ctx=anc.join(' | '); if(!r.desc&&anc.length) r.desc=anc[0];});
