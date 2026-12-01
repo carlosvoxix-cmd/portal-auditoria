@@ -582,6 +582,7 @@ function excluirBalancete(cod,mes){
   const c=S.clientes.find(x=>x.cod===cod); if(c&&c.diag) delete c.diag[mes];
   BAL_APAGADOS.add(k); save(); return true;
 }
+let PDF_CANVAS=false;
 async function abrirPdf(k,mapa='pdf'){
   const m=S[mapa][k], [cod,mes]=k.split('|'), c=S.clientes.find(c=>c.cod===cod)||{};
   const box=$('#pdfv'); box.hidden=false; $('#pdfv-t').textContent=`${mapa==='ress'?'Ressalva · ':mapa==='limArq'?'Formalização da limitação de escopo · ':''}${cod} · ${c.nome||''} · ${mesTxt(mes)}`; const pg=$('#pdfv-p'); pg.innerHTML='<p class="muted">Abrindo o balancete…</p>';
@@ -593,6 +594,8 @@ async function abrirPdf(k,mapa='pdf'){
   const ext=(m.nome||'').toLowerCase().split('.').pop();
   if(['png','jpg','jpeg'].includes(ext)){const u=URL.createObjectURL(new Blob([data],{type:'image/'+(ext==='png'?'png':'jpeg')}));pg.innerHTML=`<img src="${u}" alt="Ressalva" style="max-width:100%">`;return}
   if(ext!=='pdf'){pg.innerHTML=`<p class="muted">O arquivo ${esc(m.nome)} não abre aqui na tela. Use "Baixar" para abrir no seu computador.</p>`;return}
+  if(!PDF_CANVAS&&navigator.pdfViewerEnabled!==false){const u=URL.createObjectURL(new Blob([data.slice()],{type:'application/pdf'}));
+    pg.innerHTML=`<p class="muted" style="margin:0 0 6px">Para localizar uma conta ou valor, clique dentro do balancete e use <b>Ctrl+F</b>. <a href="${u}" target="_blank" rel="noopener">Abrir em outra aba</a></p><iframe src="${u}#view=FitH" title="Balancete" style="width:100%;flex:1;min-height:75vh;border:0;background:#fff"></iframe>`; return}
   try{const doc=await pdfjsLib.getDocument({data:data.slice()}).promise; pg.innerHTML='';
     const w=Math.min(pg.clientWidth-8,1100);
     for(let i=1;i<=doc.numPages;i++){const page=await doc.getPage(i);const v0=page.getViewport({scale:1});const sc=w/v0.width;const vp=page.getViewport({scale:sc*(devicePixelRatio||1)});
@@ -878,7 +881,10 @@ function pendView(){
   $('#f-ex').onchange=e=>{filtro.exec=e.target.value;render()};$('#f-cli').onchange=e=>{filtro.cod=e.target.value;render()};$('#f-st').onchange=e=>{filtro.status=e.target.value;render()};
   bindCards('admin');
 }
-let exCod='';
+let exCod='', exCoord='', exSt='';
+const coordsDe=cs=>[...new Set(cs.map(c=>c.coord||''))].sort((a,b)=>(a?0:1)-(b?0:1)||a.localeCompare(b));
+const selCoord=(id,cs)=>{const l=coordsDe(cs); return l.length>1||l[0]?`<div class="field"><label for="${id}">Coordenador</label><select id="${id}"><option value="">Todos os coordenadores</option>${l.map(x=>`<option value="${esc(x)}"${x===exCoord?' selected':''}>${x?esc(nomeCurto(x)):'(sem coordenador)'} (${cs.filter(c=>(c.coord||'')===x).length})</option>`).join('')}</select></div>`:''};
+const bindCoord=id=>{const el=$('#'+id); if(el) el.onchange=ev=>{exCoord=ev.target.value; exCod=''; render()}};
 const limSt={Enviada:'Aguardando sua aprovação',Aceita:'Aprovada (conta no % aprovados)',Recusada:'Recusada'};
 function limTabela(exId,admin,cf){
   const ls=Object.entries(S.lim||{}).filter(([k,v])=>{const [cod,mes]=k.split('|');const c=S.clientes.find(c=>c.cod===cod);return c&&c.exec===exId&&v.tipo!=='pendente'&&(!cf||cf(c))&&noPer(mes)&&!auditado(cod)});
@@ -898,17 +904,19 @@ function bindLim(){
 }
 let meusFiltro='', limForm=null, pendForm=null, refMes='';
 function meusView(){
-  const e=S.execs.find(x=>x.id===perfil); const cart=ATIVOS().filter(c=>c.exec===perfil);
+  const e=S.execs.find(x=>x.id===perfil); const cart0=ATIVOS().filter(c=>c.exec===perfil); if(exCoord&&!cart0.some(c=>(c.coord||'')===exCoord)) exCoord=''; const cart=cart0.filter(c=>!exCoord||(c.coord||'')===exCoord);
   if(!refMes) refMes=periodo.startsWith('M:')?periodo.slice(2):ultMes();
   const sit=c=>situacao(c.cod);
   const au=cart.filter(c=>sit(c)==='aud'), li=cart.filter(c=>sit(c)==='lim'), pe=cart.filter(c=>sit(c)==='pend'), ab=cart.filter(c=>sit(c)==='aberto');
   const PP=S.pend.filter(p=>p.exec===perfil&&noPer(p.mes)&&p.status!=='Desconsiderada');
   const ap=au.filter(c=>!PP.some(p=>p.cod===c.cod&&['Aberta','Justificada','Reprovada'].includes(p.status))).length+li.filter(c=>limAprov(c.cod)).length;
   const pc=cart.length?ap/cart.length*100:0;
-  const lista=cart.filter(c=>!meusFiltro||sit(c)===meusFiltro).sort((a,b)=>({aberto:0,pend:1,lim:2,aud:3}[sit(a)]-{aberto:0,pend:1,lim:2,aud:3}[sit(b)])||a.nome.localeCompare(b.nome));
+  const npC=c=>PP.filter(p=>p.cod===c.cod&&ATIVA(p)).length;
+  const lista=cart.filter(c=>!meusFiltro||(meusFiltro==='audp'?sit(c)==='aud'&&npC(c)>0:meusFiltro==='audv'?sit(c)==='aud'&&!npC(c):sit(c)===meusFiltro)).sort((a,b)=>({aberto:0,pend:1,lim:2,aud:3}[sit(a)]-{aberto:0,pend:1,lim:2,aud:3}[sit(b)])||a.nome.localeCompare(b.nome));
   $('#view').innerHTML=`<div><h1>Olá, ${esc(e.nome)}</h1><p class="lead">Aqui está a situação da sua carteira. Suba os balancetes em "Subir balancetes". Para cliente sem fechamento no mês, informe a limitação de escopo e anexe a formalização enviada ao cliente. No fim, todos os clientes precisam estar auditados ou com limitação de escopo.</p></div>
   ${MODO==='admin'?'<div class="demo">Assim o executivo vê o portal quando abre o link dele.</div>':''}
-  <div class="row">${selPeriodo()}<div class="field"><label for="m-ref">Mês de referência</label><input type="month" id="m-ref" value="${refMes}"></div></div>
+  <div class="row">${selPeriodo()}<div class="field"><label for="m-ref">Mês de referência</label><input type="month" id="m-ref" value="${refMes}"></div>${selCoord('m-coord',cart0)}
+   <div class="field"><label for="m-sit">Situação</label><select id="m-sit">${[['','Todas'],['aberto','Falta balancete'],['pend','Pendente'],['lim','Limitação de escopo'],['aud','Auditados (todos)'],['audp','Auditados com pendências'],['audv','Auditados validados']].map(([v,t])=>`<option value="${v}"${v===meusFiltro?' selected':''}>${t}</option>`).join('')}</select></div></div>
   <div class="kpis">
    <button class="kpi click" data-mf=""><div class="l">Clientes</div><div class="n">${cart.length}</div><div class="go">Ver todos →</div></button>
    <button class="kpi click" data-mf="aud"><div class="l">Auditados ${info('Clientes com balancete enviado no período.')}</div><div class="n">${au.length}</div><div class="go">Ver →</div></button>
@@ -918,27 +926,27 @@ function meusView(){
    <div class="kpi"><div class="l">% Aprovados ${info('Clientes aprovados ÷ total da carteira. Meta: '+META+'%.')}</div><div class="n"><span class="pct ${pc>=META?'pct-ok':'pct-bad'}">${pc.toLocaleString('pt-BR',{maximumFractionDigits:1})}%</span></div><div class="go">${ap} de ${cart.length} aprovados</div></div>
   </div>
   ${ab.length?`<p style="margin:0"><b>De ${cart.length} clientes cadastrados, faltam ${ab.length} balancetes.</b> <button class="btn sm" data-goenv>Subir balancetes</button></p>`:`<p style="margin:0;color:var(--ok)"><b>Todos os ${cart.length} clientes estão apontados.</b></p>`}
-  <div class="tbl"><table><thead><tr><th>Código</th><th>Cliente</th><th>Sistema</th><th>Situação</th><th>Arquivos</th><th class="num">Pendências</th><th></th></tr></thead><tbody>
+  <div class="tbl"><table><thead><tr><th>Código</th><th>Cliente</th><th>Coordenador</th><th>Sistema</th><th>Situação</th><th>Arquivos</th><th class="num">Pendências</th><th></th></tr></thead><tbody>
   ${lista.map(c=>{const st=sit(c); const ms=Object.keys(S.balancetes[c.cod]||{}).filter(noPer).sort(); const mes=ms.at(-1); const L=limDe(c.cod), P=limDe(c.cod,'pendente'); const recus=Object.entries(S.lim||{}).find(([k,v])=>k.startsWith(c.cod+'|')&&noPer(k.split('|')[1])&&v.status==='Recusada');
    const np=PP.filter(p=>p.cod===c.cod&&ATIVA(p)).length;
-   return `<tr><td class="mono">${c.cod}</td><td>${esc(c.nome)}</td><td>${esc(c.sistema||'')}</td>
+   return `<tr><td class="mono">${c.cod}</td><td>${esc(c.nome)}</td><td>${esc(nomeCurto(c.coord||''))}</td><td>${esc(c.sistema||'')}</td>
     <td>${st==='aud'?`<span class="pill p-Aprovada">Auditado ${mesTxt(mes)}</span>`:st==='lim'?`<span class="pill p-AprovadaPend">Limitação de escopo ${mesTxt(L.mes)}</span><div class="muted" style="font-size:12px">${esc(L.motivo)} · ${L.status==='Enviada'?'enviada ao Carlos':L.status.toLowerCase()}</div>`:st==='pend'?`<span class="pill p-Reprovada">Pendente ${mesTxt(P.mes)}</span><div class="muted" style="font-size:12px">${esc(planoTxt(P))}</div>`:`<span class="pill p-Aberta">Falta balancete</span>${recus?'<div class="muted" style="font-size:12px;color:var(--bad)">Limitação recusada pelo Carlos</div>':''}`}</td>
     <td>${st==='aud'?btnPdf(c.cod,mes)+' '+btnRes(c.cod,mes):st==='lim'&&(S.limArq||{})[L.k]?`<button class="pdfbtn" data-limv="${L.k}">Formalização</button>`:''}</td>
     <td class="num">${st==='aud'?(np?`<a href="#" data-gomin="${c.cod}">${np}</a>`:'<span class="pill p-Aprovada">Validado</span>'):''}</td>
     <td>${st==='aberto'?`<div class="resbox"><button class="btn sm ghost" data-limopen="${c.cod}">Limitação de escopo</button><button class="btn sm bad" data-pendmk="${c.cod}" title="Não há limitação de escopo: o cliente vai ficar pendente neste mês">Pendente</button></div>`:st==='lim'&&L.status==='Enviada'?`<a href="#" data-limdel="${L.k}">desfazer</a>`:st==='pend'?`<a href="#" data-pendedit="${c.cod}|${P.mes}">editar</a> · <a href="#" data-limdel="${P.k}">desfazer</a>`:''}</td></tr>
-    ${pendForm&&pendForm.cod===c.cod?(()=>{const v=(S.lim||{})[c.cod+'|'+pendForm.mes]||{};return `<tr><td colspan="7"><div class="partic-form">
+    ${pendForm&&pendForm.cod===c.cod?(()=>{const v=(S.lim||{})[c.cod+'|'+pendForm.mes]||{};return `<tr><td colspan="8"><div class="partic-form">
       <b>Balanço pendente · ${c.cod} · ${esc(c.nome)} · ${mesTxt(pendForm.mes)}</b>
       <div class="muted" style="font-size:12.5px">Não há limitação de escopo: o balanço fica pendente e <b>não conta no % aprovados</b>. O Carlos vê o plano e o prazo; não precisa de aprovação.</div>
       <label class="field" for="pf-p">Plano de ação (obrigatório)</label><textarea id="pf-p" placeholder="O que falta, quem vai fazer e como vai resolver">${esc(v.plano||v.motivo||'')}</textarea>
       <div class="field"><label for="pf-d">Prazo de resolução (obrigatório)</label><input type="date" id="pf-d" value="${v.prazo||''}" min="${new Date().toISOString().slice(0,10)}"></div>
       <div class="row"><button class="btn sm bad" id="pf-ok">Salvar como pendente</button><button class="btn sm ghost" id="pf-x">Cancelar</button></div></div></td></tr>`})():''}
-    ${limForm===c.cod?`<tr><td colspan="7"><div class="partic-form">
+    ${limForm===c.cod?`<tr><td colspan="8"><div class="partic-form">
       <b>Limitação de escopo · ${c.cod} · ${esc(c.nome)} · ${mesTxt(refMes)}</b>
       <label class="field" for="lf-m">Motivo</label><textarea id="lf-m">Devido ao atraso do cliente na entrega dos documentos, no fechamento bancário ou por falha do sistema, não houve fechamento neste mês. Limitação conforme anexo.</textarea>
       <label class="field" for="lf-a">Formalização enviada ao cliente com as pendências (obrigatório)</label><input type="file" id="lf-a" accept="${'.pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.msg,.eml'}">
-      <div class="row"><button class="btn sm" id="lf-ok">Enviar ao Carlos</button><button class="btn sm ghost" id="lf-x">Cancelar</button></div></div></td></tr>`:''}`}).join('')||'<tr><td colspan="7" class="muted">Nenhum cliente nesta situação.</td></tr>'}
+      <div class="row"><button class="btn sm" id="lf-ok">Enviar ao Carlos</button><button class="btn sm ghost" id="lf-x">Cancelar</button></div></div></td></tr>`:''}`}).join('')||'<tr><td colspan="8" class="muted">Nenhum cliente nesta situação.</td></tr>'}
   </tbody></table></div>`;
-  bindPeriodo(); bindLim();
+  bindPeriodo(); bindLim(); bindCoord('m-coord'); $('#m-sit').onchange=ev=>{meusFiltro=ev.target.value;render()};
   $('#m-ref').onchange=ev=>{refMes=ev.target.value;render()};
   document.querySelectorAll('[data-mf]').forEach(b=>b.onclick=()=>{meusFiltro=b.dataset.mf;render()});
   document.querySelectorAll('[data-goenv]').forEach(b=>b.onclick=()=>{tab='enviar';render()});
@@ -963,20 +971,26 @@ function meusView(){
 }
 function minhas(){
   const e=S.execs.find(x=>x.id===perfil);
-  const base=S.pend.filter(p=>p.exec===perfil&&ATIVA(p)&&noPer(p.mes));
+  const cliDe=cod=>S.clientes.find(c=>c.cod===cod)||{};
+  const base0=S.pend.filter(p=>p.exec===perfil&&ATIVA(p)&&noPer(p.mes));
+  const cs0=[...new Set(base0.map(p=>p.cod))].map(cliDe); if(exCoord&&!cs0.some(c=>(c.coord||'')===exCoord)) exCoord='';
+  const base1=base0.filter(p=>!exCoord||(cliDe(p.cod).coord||'')===exCoord);
+  const sts=[...new Set(base1.map(p=>p.status))]; if(exSt&&!sts.includes(exSt)) exSt='';
+  const base=base1.filter(p=>!exSt||p.status===exSt);
   if(exCod&&!base.some(p=>p.cod===exCod)) exCod='';
   const ps=base.filter(p=>!exCod||p.cod===exCod).sort((a,b)=>(['Aberta','Reprovada'].includes(a.status)?0:1)-(['Aberta','Reprovada'].includes(b.status)?0:1));
   const cls=[...new Set(base.map(p=>p.cod))].map(cod=>({c:S.clientes.find(c=>c.cod===cod)||{cod,nome:''},n:base.filter(p=>p.cod===cod).length})).sort((a,b)=>b.n-a.n);
   const mesesCli=exCod?Object.keys(S.balancetes[exCod]||{}).filter(noPer).sort().reverse():[];
   $('#view').innerHTML=`<div><h1>Olá, ${esc(e.nome)}</h1><p class="lead">Estas são as pendências da auditoria dos seus clientes. Escreva a justificativa ou o que foi corrigido e envie. O Carlos vai aprovar ou reprovar.</p></div>
   ${MODO==='admin'?'<div class="demo">Assim o executivo vê o portal quando abre o link dele. Ele não vê outros executivos nem o painel.</div>':''}
-  <div class="row">${selPeriodo()}
+  <div class="row">${selPeriodo()}${selCoord('x-coord',cs0)}
+   <div class="field"><label for="x-st">Status da pendência</label><select id="x-st"><option value="">Todos (${base1.length})</option>${['Aberta','Reprovada','Justificada','Aprovada com pendência'].concat(sts).filter((v,i,a)=>sts.includes(v)&&a.indexOf(v)===i).map(v=>`<option value="${esc(v)}"${v===exSt?' selected':''}>${esc(v)} (${base1.filter(p=>p.status===v).length})</option>`).join('')}</select></div>
    <div class="field"><label for="x-cli">Cliente</label><select id="x-cli"><option value="">Todos (${base.length} pendências)</option>${cls.map(({c,n})=>`<option value="${c.cod}">${c.cod} · ${esc(c.nome)} (${n})</option>`).join('')}</select></div>
    ${mesesCli.length?`<div class="field"><span>Balancete usado na análise</span><div class="row" style="gap:6px">${mesesCli.map(m=>(S.pdf||{})[exCod+'|'+m]?`<button class="btn sm ghost" data-pdf="${exCod}|${m}">Ver balancete ${mesTxt(m)}</button>`:`<span class="muted">${mesTxt(m)}: PDF não guardado</span>`).join('')}</div></div>`:''}
   </div>
   ${mesesCli.length?`<div class="field"><span>Ressalva do cliente ${info('Se o cliente tem ressalva formalizada para os pontos apontados, envie o arquivo aqui. Depois clique em "Ressalva" na pendência que ela cobre. O Carlos vê o arquivo junto com o balancete.')}</span><div class="resbox">${mesesCli.map(m=>temRes(exCod,m)?`<button class="btn sm ghost" data-res="${exCod}|${m}">Ver ressalva ${mesTxt(m)}</button><label class="btn sm ghost">Trocar<input type="file" hidden accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.msg,.eml" data-addres="${exCod}|${m}"></label>`:`<label class="btn sm res">⇪ Upload ressalva ${mesTxt(m)}<input type="file" hidden accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.msg,.eml" data-addres="${exCod}|${m}"></label>`).join('')}</div></div>`:`<p class="muted" style="margin:0">Escolha o cliente para ver o balancete e enviar a ressalva.</p>`}
   <div class="list">${ps.map(p=>cardPend(p,'exec')).join('')||'<p class="muted">Nenhuma pendência em aberto. Bom trabalho!</p>'}</div>`;
-  bindPeriodo(); $('#x-cli').value=exCod; $('#x-cli').onchange=ev=>{exCod=ev.target.value;render()};
+  bindPeriodo(); bindCoord('x-coord'); $('#x-st').onchange=ev=>{exSt=ev.target.value;exCod='';render()}; $('#x-cli').value=exCod; $('#x-cli').onchange=ev=>{exCod=ev.target.value;render()};
   bindCards('exec');
 }
 let cliBusca='', cliEdit=null, cliInat=false, cliIncomp=false;
