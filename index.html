@@ -188,6 +188,7 @@ const PREMISSAS=[
  {id:'P09',nome:'Impostos a recuperar sem tratativa',sev:'Média'},
  {id:'P10',nome:'Encargos de férias/13º desproporcionais',sev:'Média'},
  {id:'P11',nome:'Conta retificadora sem amortização/movimento',sev:'Média'},
+ {id:'S00',nome:'Arquivo não parece balancete',sev:'Alta'},
  {id:'S01',nome:'Balancete não fecha',sev:'Alta'},
  {id:'S02',nome:'Saldo inicial diferente do final anterior',sev:'Alta'},
  {id:'S03',nome:'Conta transitória com saldo',sev:'Média'},
@@ -213,6 +214,41 @@ function numBR(s){
   if(t.startsWith('-')){sg=-sg;t=t.slice(1)}
   return sg*parseFloat(t.replace(/\./g,'').replace(',','.'));
 }
+function normOCR(s){ // "1.234,56" mal lido como "1,234,56" / "1.234.56" / "1.234.,56"
+  let t=s.replace(/[|!]/g,'').replace(/^[—–]/,'-'); const m=t.match(/^(\(?-?)([\d.,]*\d)([.,])(\d{2})(\)?[DC]?)$/);
+  if(m&&/\d/.test(m[2])) return m[1]+m[2].replace(/[.,]/g,'').replace(/\B(?=(\d{3})+$)/g,'.')+','+m[4]+m[5];
+  return s;
+}
+let _tess=null; let OCR_LIM=200;
+async function lerOCR(doc){
+  if(!_tess){ toast('PDF escaneado: lendo com reconhecimento de texto (pode levar alguns segundos por página)…');
+    await new Promise((ok,er)=>{const sc=document.createElement('script'); sc.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'; sc.onload=ok; sc.onerror=er; document.head.appendChild(sc)});
+    _tess=await Tesseract.createWorker('por',1,{langPath:'https://cdn.jsdelivr.net/npm/@tesseract.js-data/por@1.0.0/4.0.0_best_int'});
+    await _tess.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1',user_defined_dpi:'300'}); }
+  const linhas=[]; let texto=''; const ESC=300/72;
+  for(let i=1;i<=doc.numPages;i++){
+    const pg=await doc.getPage(i), vp=pg.getViewport({scale:ESC}), cv=document.createElement('canvas'); cv.width=vp.width; cv.height=vp.height;
+    const cx=cv.getContext('2d',{willReadFrequently:true}); cx.fillStyle='#fff'; cx.fillRect(0,0,cv.width,cv.height);
+    await pg.render({canvasContext:cx,viewport:vp}).promise;
+    const {data}=await _tess.recognize(cv.toDataURL('image/png')); texto+=data.text+'\n';
+    const pgL=[];
+    data.lines.forEach(l=>{const y=-Math.round(l.baseline.y0/ESC*2)/2; const t=[]; l.words.filter(w=>w.text.trim()).forEach(w=>{const k={s:w.text,x:w.bbox.x0/ESC,x1:w.bbox.x1/ESC,y}, pv=t.at(-1); if(pv&&/^\d+$/.test(pv.s)&&/^\d+$/.test(k.s)&&k.x-pv.x1<4){pv.s+=k.s;pv.x1=k.x1} else t.push(k)}); t.forEach(k=>k.s=normOCR(k.s)); if(t.length) pgL.push({pg:i,y,t})});
+    // 2ª leitura só da área dos valores, aceitando apenas dígitos: corrige números mal lidos
+    const xs=pgL.flatMap(l=>l.t.filter(k=>RX_NUM.test(k.s)).map(k=>k.x)).sort((a,b)=>a-b);
+    if(xs.length>8){
+      const x0=Math.max(0,xs[Math.floor(xs.length*0.02)]-12), px=Math.floor(x0*ESC), c2=document.createElement('canvas'); c2.width=cv.width-px; c2.height=cv.height;
+      c2.getContext('2d').drawImage(cv,px,0,c2.width,c2.height,0,0,c2.width,c2.height);
+      await _tess.setParameters({tessedit_char_whitelist:'0123456789.,-'});
+      const {data:d2}=await _tess.recognize(c2.toDataURL('image/png'));
+      await _tess.setParameters({tessedit_char_whitelist:''});
+      const nl=d2.lines.map(l=>({y:-Math.round(l.baseline.y0/ESC*2)/2,t:l.words.filter(w=>w.text.trim()).map(w=>({s:normOCR(w.text),x:(w.bbox.x0+px)/ESC,x1:(w.bbox.x1+px)/ESC}))}));
+      pgL.forEach(L=>{const m=nl.filter(n=>Math.abs(n.y-L.y)<=3).sort((a,b)=>Math.abs(a.y-L.y)-Math.abs(b.y-L.y))[0]; if(!m) return;
+        L.t.forEach(k=>{if(!RX_NUM.test(k.s)) return; const z=m.t.find(q=>Math.abs(q.x1-k.x1)<6&&RX_NUM.test(q.s)); if(z&&z.s!==k.s) k.s2=z.s})});
+    }
+    linhas.push(...pgL);
+  }
+  return {linhas,texto,ocr:true};
+}
 async function pdfParaLinhas(buf){
   const doc=await pdfjsLib.getDocument({data:buf}).promise; const linhas=[]; let texto='';
   for(let i=1;i<=doc.numPages;i++){
@@ -227,16 +263,21 @@ async function pdfParaLinhas(buf){
         // SAP "R$ -1.234,56": tira o R$ e mantém o sinal
         let q=p.replace(/^(-?)R\$\s*(-?)(?=[\d.]*\d,\d{2}$)/,'$1$2');
         // SAP "1.01.01.01.0001 - CAIXA GERAL": separa código e descrição
-        const cm=q.match(/^(\d+(?:\.\d+)+)\s+[-–]\s+(.+)$/);
+        const cm=q.match(/^(\d+(?:\.\d+)+)\s+[-–]\s+(.+)$/)||q.match(/^(\d+)\s+[-–]\s+([A-Za-zÀ-ú(].*)$/);
+        // "1.234,56 D" (valor e D/C separados por espaço): a borda direita é a do número
+        const dc=q.match(/^(-?[\d.]*\d,\d{2})\s+([DC])$/);
         if(cm){const xm=x0+(x1-x0)*cm[1].length/q.length; arr.push({s:cm[1],x:x0,x1:xm,y}); arr.push({s:cm[2],x:x0+(x1-x0)*(q.length-cm[2].length)/q.length,x1,y});}
+        else if(dc) arr.push({s:dc[1]+dc[2],x:x0,x1:x0+(x1-x0)*dc[1].length/q.length,y});
         else arr.push({s:q,x:x0,x1,y});}
       texto+=s+'\n';
     }
     // junta linhas com diferença de até 1pt na altura (SAP: valor 0,5pt abaixo do nome do grupo)
     const ys=[...by.keys()].sort((a,b)=>b-a); const grp=[];
     ys.forEach(y=>{const g=grp.at(-1); if(g&&g.y0-y<=1){g.t.push(...by.get(y))} else grp.push({y0:y,y,t:[...by.get(y)]})});
-    grp.forEach(g=>linhas.push({pg:i,y:g.y,t:g.t.sort((a,b)=>a.x-b.x)}));
+    // "D"/"C" sozinho logo depois do valor: junta ao valor (mantém a borda direita do número)
+    grp.forEach(g=>{const t=g.t.sort((a,b)=>a.x-b.x), o=[]; t.forEach(k=>{if(/^[DC]$/.test(k.s)){let pv=null; for(let j=o.length-1;j>=0;j--){const z=o[j]; if(/^-?[\d.]*\d,\d{2}[DC]?$/.test(z.s)){pv=z;break}} if(pv&&!/[DC]$/.test(pv.s)&&k.x-pv.x1>=-2&&k.x-pv.x1<45){pv.s+=k.s;return}} o.push(k)}); linhas.push({pg:i,y:g.y,t:o})});
   }
+  if(texto.replace(/\s/g,'').length<40&&doc.numPages) return await lerOCR(doc); // PDF escaneado (só imagem)
   return {linhas,texto};
 }
 function detectarFormato(texto){
@@ -252,11 +293,11 @@ function lerMeta(texto,nomeArq,linhas){
   if(le){const i=le.t.findIndex(t=>/^(Empresa:|ENTIDADE:)/i.test(t.s)); const lab=le.t[i]; m.empresa=le.t.filter(t=>t!==lab&&t.x>lab.x&&t.x<lab.x+350&&!/^(Folha|LIVRO)/i.test(t.s)).map(t=>t.s.replace(/^(Empresa:|ENTIDADE:)\s*/i,'')).join(' ').trim()||undefined;}
   const cn=texto.match(/\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}/); if(cn) m.cnpj=cn[0];
   const per=texto.match(/(\d{2})\/(\d{2})\/(\d{4})\s*(?:-|a|at[ée])\s*(\d{2})\/(\d{2})\/(\d{4})/i); if(per) m.mes=per[6]+'-'+per[5];
-  const cod=(nomeArq||'').match(/^(\d{3,6})[_\- ]/); if(cod) m.cod=cod[1];
+  const cod=(nomeArq||'').match(/^(\d{3,6})[_\- ]/)||(nomeArq||'').match(/(?:^|[^\d\/])(\d{3,6})(?=\s*[-_ ])(?![-_ ]?\d{4})/); if(cod) m.cod=cod[1];
   if(!m.mes){const mm=(nomeArq||'').match(/(\d{2})[_\-]?(\d{4})/); if(mm) m.mes=mm[2]+'-'+mm[1];}
   return m;
 }
-function interpretarBalancete({linhas,texto},nomeArq,modoConta){
+function interpretarBalancete({linhas,texto,ocr},nomeArq,modoConta){
   const formato=detectarFormato(texto), meta=lerMeta(texto,nomeArq,linhas);
   if(!modoConta){const cli=typeof S!=='undefined'&&S.clientes?S.clientes.find(c=>c.cod===meta.cod):null; const sis=(cli&&cli.sistema)||(formato.startsWith('SAP')?'SAP B1':formato); modoConta=(cli&&cli.layout&&cli.layout.conta)||((typeof S!=='undefined'&&S.layouts||{})[sis]||{}).conta||'auto';}
   // corta o resumo final (Domínio)
@@ -275,10 +316,10 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
   for(const l of L){
     const tk=l.t; const nums={}; let neg=false, temNum=false; const txt=[]; const codes=[];
     for(const t of tk){
-      if(t.s==='-'&&t.x>xNum0){neg=true;continue}
+      if(t.s==='-'&&t.x>xNum0){const nx=tk[tk.indexOf(t)+1]; if(nx&&RX_NUM.test(nx.s)&&!/[DC]$/.test(nx.s)&&nx.x-t.x1<45) neg=true; continue} // "-" só é sinal se vier colado a um valor sem D/C
       if(RX_NUM.test(t.s)&&t.x1>xNum0){
         let best=-1,bd=1e9; cols.forEach((c,i)=>{const d=Math.abs(c-t.x1); if(d<bd){bd=d;best=i}});
-        if(bd<=14){let v=numBR(t.s); if(neg){v=-v;neg=false} nums[nomes[best]]=v; temNum=true}
+        if(bd<=14){let v=numBR(t.s); if(neg){v=-v;neg=false} nums[nomes[best]]=v; temNum=true; if(t.s2&&RX_NUM.test(t.s2)){const a=Math.abs(numBR(t.s2)); if(!nums._alt) Object.defineProperty(nums,'_alt',{value:{},enumerable:false}); nums._alt[nomes[best]]=v<0||(/^-/.test(t.s2)&&v===0)?-a:a}}
         continue;
       }
       if(!txt.length&&isCode(t.s)&&t.x<xNum0){codes.push(redR&&t.x1>=redR[0]&&t.x<=redR[1]?'\u0001'+t.s:t.s);continue}
@@ -302,15 +343,25 @@ function interpretarBalancete({linhas,texto},nomeArq,modoConta){
     const comPonto=codes.filter(c=>c.includes('.')).sort((a,b)=>b.length-a.length)[0];
     const conta=modoConta==='primeiro'?codes[0]:modoConta==='ultimo'?codes[codes.length-1]:modoConta==='class'?(comPonto||codes[codes.length-1]):(comPonto||codes[codes.length-1]);
     const dg0=conta.replace(/\D/g,''); if(dg0.length===1&&desc) topo[dg0]=desc; else if(topoPend&&dg0&&!topo[dg0[0]]) topo[dg0[0]]=topoPend; topoPend=null;
-    const r={conta,reduz:[...red,...codes.filter(c=>c!==conta)].join(' '),desc,si:n.si||0,d:Math.abs(n.d||0),c:Math.abs(n.c||0),sf:n.sf||0,ctx:heads.slice(-1).join(' | ')};
+    const r={conta,reduz:[...red,...codes.filter(c=>c!==conta)].join(' '),desc,si:n.si||0,d:Math.abs(n.d||0),c:Math.abs(n.c||0),sf:n.sf||0,ctx:heads.slice(-1).join(' | ')}; if(ocr) Object.defineProperty(r,'_lidos',{value:n,enumerable:false});
     return r;
   }
+  rows.forEach(r=>{const ok=(a,b)=>Math.abs(a+r.d-r.c-b)<=0.02, L=r._lidos||{};
+    if(ocr&&L.sf===undefined&&L.si!==undefined){r.sf=+(r.si+r.d-r.c).toFixed(2);return} if(ocr&&L.si===undefined&&L.sf!==undefined){r.si=+(r.sf-r.d+r.c).toFixed(2);return}
+    if(ok(r.si,r.sf)||(Math.abs(r.si)<0.005&&Math.abs(r.sf)<0.005)) return;
+    if(ocr&&L._alt){ // OCR: tenta a 2ª leitura (só dígitos) campo a campo até a conta fechar
+      const A=L._alt, ks=Object.keys(A).filter(k=>['si','d','c','sf'].includes(k)), base={si:r.si,d:r.d,c:r.c,sf:r.sf}, fecha=o=>Math.abs(o.si+o.d-o.c-o.sf)<=0.02;
+      const tenta=sub=>{const o={...base}; sub.forEach(k=>o[k]=k==='d'||k==='c'?Math.abs(A[k]):A[k]); return fecha(o)?o:null};
+      let o=null; for(const k of ks){o=tenta([k]); if(o) break} if(!o) for(let a=0;a<ks.length&&!o;a++) for(let b=a+1;b<ks.length&&!o;b++) o=tenta([ks[a],ks[b]]); if(!o&&ks.length>2) o=tenta(ks);
+      if(o){Object.assign(r,o); return}
+    } // sinal perdido na leitura (D/C fora do lugar): só corrige se a conta fechar exatamente
+    if(ok(r.si,-r.sf)) r.sf=-r.sf; else if(ok(-r.si,r.sf)) r.si=-r.si; else if(ok(-r.si,-r.sf)){r.si=-r.si;r.sf=-r.sf}});
   // só contas analíticas
   const codesAll=rows.map(r=>r.conta);
   // sintética fora do padrão (ex.: 2.02.07.001 com filhas 2.02.07.002.xxxx): pela ordem, se as linhas seguintes são mais profundas e somam o mesmo saldo
-  const prof=c=>c.split('.').length, sintOrd=new Set();
-  rows.forEach((r,i)=>{if(!r.conta.includes('.')) return; const d=prof(r.conta); let j=i+1, soma=0, n=0;
-    while(j<rows.length&&rows[j].conta.includes('.')&&prof(rows[j].conta)>d){ if(!rows.slice(i+1,j).some(x=>rows[j].conta.startsWith(x.conta+'.'))) {soma+=rows[j].sf;} n++; j++; }
+  const ponto=c=>c.includes('.'), prof=c=>ponto(c)?c.split('.').length:c.length, filha=(x,y)=>y!==x&&y.startsWith(ponto(x)?x+'.':x), sintOrd=new Set();
+  rows.forEach((r,i)=>{const d=prof(r.conta); let j=i+1, soma=0, n=0;
+    while(j<rows.length&&ponto(rows[j].conta)===ponto(r.conta)&&prof(rows[j].conta)>d){ if(!rows.slice(i+1,j).some(x=>filha(x.conta,rows[j].conta))) {soma+=rows[j].sf;} n++; j++; }
     if(n&&Math.abs(soma-r.sf)<0.05&&Math.abs(r.sf)>0.005) sintOrd.add(i);});
   const anal=rows.filter((r,i)=>!sintOrd.has(i)&&!codesAll.some(c=>c!==r.conta&&c.startsWith(r.conta)&&(c.length>r.conta.length)));
   const sint=rows.filter(r=>!anal.includes(r));
@@ -434,6 +485,10 @@ function auditar(St,cod,mes){
       if(t<0.30||t>0.40) add('P10',(G[e]||G[p])[0],en<0.005?`Provisão de ${nm} de ${fmt(pv)} sem encargos (INSS/FGTS) provisionados`:`Encargos s/ ${nm} são ${(t*100).toFixed(1)}% da provisão (${fmt(en)} / ${fmt(pv)}); esperado entre 30% e 40%`)}});
   // apontamentos manuais que valem para os próximos meses
   (cli.manuais||[]).forEach(m=>{const r=rows.find(x=>x.conta===m.conta); if(r&&Math.abs(r.sf)>0.005) add('M01',r,m.texto+` (saldo ${dc(r.sf)})`)});
+  // arquivo que não é balancete (ou leitura falhou): nunca fica "Validado"
+  const tem=d=>rows.some(r=>(r.conta||'').replace(/\D/g,'')[0]===d);
+  if(!rows.length) add('S00',null,'Nenhuma conta foi lida neste arquivo. Confira se é o balancete do cliente; se for, ajuste a leitura em Clientes e premissas > Leitura dos balancetes.');
+  else if(!tem('1')||!tem('2')) add('S00',null,`Não encontrei contas de ${!tem('1')&&!tem('2')?'Ativo nem de Passivo':!tem('1')?'Ativo (grupo 1)':'Passivo (grupo 2)'} (${rows.length} contas lidas). Confira se o arquivo é o balancete do cliente.`);
   // fechamento
   const tot=rows.reduce((a,r)=>a+r.sf,0), tsi=rows.reduce((a,r)=>a+r.si,0), tD=rows.reduce((a,r)=>a+r.d,0), tC=rows.reduce((a,r)=>a+r.c,0);
   if(Math.abs(tot)>0.05) add('S01',null,`Saldo atual não fecha: diferença de ${fmt(Math.abs(tot))}`);
@@ -663,6 +718,7 @@ async function lerArquivos(files){
     const buf=await f.arrayBuffer(); let r;
     try{ r=/\.pdf$/i.test(f.name)?interpretarBalancete(await pdfParaLinhas(buf),f.name):lerExcel(buf,f.name); }
     catch(e){ r={erro:e.message}; }
+    if(!r.erro&&r.rows&&!r.rows.length) r={...r,erro:'Este arquivo não parece um balancete: nenhuma conta foi lida. Confira o arquivo ou envie para o Claude ajustar a leitura.'};
     const cli=r.meta&&S.clientes.find(c=>c.cod===r.meta.cod);
     lote.push({arq:f.name,file:f,...r,cod:(r.meta||{}).cod||'',mes:(r.meta||{}).mes||'',nome:cli?cli.nome:((r.meta||{}).empresa||''),novo:!cli});
   }
@@ -946,6 +1002,7 @@ function diagnosticar(rows,a){
   const curtos=n?rows.filter(r=>/^\d{1,4}$/.test(r.conta)).length/n:0, p01=(a||[]).filter(x=>x.premissa==='P01').length;
   const prob=[];
   if(!n) prob.push('Nenhuma conta lida');
+  else if(!rows.some(r=>(r.conta||'').replace(/\D/g,'')[0]==='1')||!rows.some(r=>(r.conta||'').replace(/\D/g,'')[0]==='2')) prob.push('Sem contas de Ativo ou de Passivo: pode não ser um balancete');
   if(curtos>0.4) prob.push('A conta parece ser o código reduzido');
   if(Math.abs(tot)>1) prob.push('Saldos não fecham (diferença '+fmt(tot)+')');
   if(n&&nf/n>0.05) prob.push(`${nf} contas em que anterior + débito − crédito ≠ atual`);
